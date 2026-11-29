@@ -80,6 +80,5 @@ npm run build
 - Food diary and profile with automatic cloud sync for signed-in accounts; local browser storage is also used as a cache.
 - Monthly expense tracking with multiple editable transactions per day, expandable daily history, notes, INR amounts, and payment methods including Google Pay, PhonePe, iMobile Pay, and Paytm.
 - Searchable food list, Indian-food filter, custom food entries, water and workout tracking.
-- Preference-filtered meal ideas, portion adjustment, and meal swapping.
-- Nutrition values are estimates and vary by recipe and portion. Ingredient filters cannot guarantee allergy safety or prevent cross-contamination.
+- Nutrition information is approximate and should not be used as medical advice.
 - There is no barcode scanner, email-based account recovery, or medical advice.

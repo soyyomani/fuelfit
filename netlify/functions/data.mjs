@@ -17,8 +17,6 @@ function isDateKey(value) {
 function isValidProfile(profile) {
   if (!isRecord(profile)) return false;
   if (!isText(profile.name, 80) || !isText(profile.goal, 100)) return false;
-  if (!["No restrictions", "Vegetarian", "Eggetarian", "Vegan"].includes(profile.diet)) return false;
-  if (!isText(profile.avoidIngredients, 300)) return false;
   return ["weight", "height", "calories", "protein", "carbs", "fat", "calcium"].every(key => isAmount(profile[key]));
 }
 
