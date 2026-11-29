@@ -7,6 +7,7 @@ const isRecord = value => value !== null && typeof value === "object" && !Array.
 const isText = (value, maximumLength) => typeof value === "string" && value.length <= maximumLength;
 const isAmount = value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1_000_000;
 const PAYMENT_METHODS = new Set(["Google Pay", "PhonePe", "iMobile Pay", "Paytm", "Cash", "Card", "Bank transfer", "Other"]);
+const WORKOUT_TYPES = new Set(["Strength training", "Cardio", "Yoga / mobility", "Sports", "Other"]);
 
 function isDateKey(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -35,7 +36,44 @@ function isValidFood(food) {
   return ["kcal", "protein", "carbs", "fat", "calcium"].every(key => isAmount(food[key]));
 }
 
-function isValidLogs(logs) {
+function isSafeExerciseUrl(value, allowedHosts) {
+  if (!isText(value, 500)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && allowedHosts.includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isValidGymExercise(exercise) {
+  if (!isRecord(exercise) ||
+    (exercise.catalogId !== undefined && !isText(exercise.catalogId, 100)) ||
+    (exercise.muscleGroup !== undefined && !isText(exercise.muscleGroup, 50)) ||
+    (exercise.imageUrl !== undefined && !isSafeExerciseUrl(exercise.imageUrl, ["wger.de"])) ||
+    (exercise.imageAuthor !== undefined && !isText(exercise.imageAuthor, 100)) ||
+    (exercise.licenseName !== undefined && !isText(exercise.licenseName, 50)) ||
+    (exercise.licenseUrl !== undefined && !isSafeExerciseUrl(exercise.licenseUrl, ["creativecommons.org", "opendatacommons.org"])) ||
+    (exercise.sourceUrl !== undefined && !isSafeExerciseUrl(exercise.sourceUrl, ["wger.de"])) ||
+    !isText(exercise.id, 100) || exercise.id.length === 0 ||
+    !isText(exercise.name, 100) || exercise.name.trim().length === 0 ||
+    !Number.isInteger(exercise.sets) || exercise.sets < 1 || exercise.sets > 100 ||
+    !Number.isInteger(exercise.reps) || exercise.reps < 1 || exercise.reps > 1_000 ||
+    !isAmount(exercise.weight) || exercise.weight > 1_000) return false;
+
+  return true;
+}
+
+function isValidGymWorkout(workout) {
+  return isRecord(workout) &&
+    WORKOUT_TYPES.has(workout.type) &&
+    Number.isInteger(workout.duration) && workout.duration >= 0 && workout.duration <= 1_440 &&
+    Array.isArray(workout.exercises) && workout.exercises.length <= 50 &&
+    workout.exercises.every(isValidGymExercise) &&
+    isText(workout.notes, 1_000);
+}
+
+export function isValidLogs(logs) {
   if (!isRecord(logs) || Object.keys(logs).length > 3_650) return false;
   return Object.entries(logs).every(([date, day]) =>
     /^\d{4}-\d{2}-\d{2}$/.test(date) &&
@@ -47,7 +85,8 @@ function isValidLogs(logs) {
     day.water >= 0 &&
     day.water <= 100 &&
     typeof day.workout === "boolean" &&
-    isText(day.notes, 2_000)
+    isText(day.notes, 2_000) &&
+    (day.gymWorkout === undefined || day.gymWorkout === null || isValidGymWorkout(day.gymWorkout))
   );
 }
 

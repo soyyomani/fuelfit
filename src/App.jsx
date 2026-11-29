@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import AuthScreen from "./AuthScreen.jsx";
 import { authenticate as authenticateAccount, checkSession, endSession, loadAccountData, saveAccountData } from "./api.js";
+import { fetchExerciseCategories, fetchExercisesByCategory } from "./exerciseCatalog.js";
 import { calculateNutritionTargets } from "./nutrition.js";
 import "./profile-diary.css";
 import {
@@ -58,6 +59,8 @@ const dateLabel = (key) => new Date(key+"T12:00:00").toLocaleDateString("en-IN",
 const formatRupees = (amount) => new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:2}).format(amount||0);
 const PAYMENT_METHODS = ["Google Pay","PhonePe","iMobile Pay","Paytm","Cash","Card","Bank transfer","Other"];
 const emptyDay = () => ({ meals: [], water: 0, workout: false, notes: "" });
+const emptyGymWorkout = () => ({ type: "Strength training", duration: 0, exercises: [], notes: "" });
+const gymCategoryLabel = (category) => category==="Abs"?"Core":category;
 const readStore = (key, fallback) => {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; }
   catch { return fallback; }
@@ -86,6 +89,13 @@ const profileInitials = (profile,fallback="FF") => {
   const initials=`${profile.firstName?.trim().charAt(0)||""}${profile.lastName?.trim().charAt(0)||""}`.toUpperCase();
   return initials||fallback.trim().slice(0,2).toUpperCase()||"FF";
 };
+
+function ExerciseImage({exercise,compact=false}) {
+  const [failed,setFailed]=useState(false);
+  return <div className={`gym-exercise-image ${compact?"compact":""}`}>
+    {exercise?.imageUrl&&!failed?<img src={exercise.imageUrl} alt="" loading="lazy" onError={()=>setFailed(true)}/>:<Dumbbell size={compact?15:19}/>}
+  </div>;
+}
 
 function App() {
   const [authStatus,setAuthStatus] = useState("checking");
@@ -125,6 +135,21 @@ function App() {
   const [customCarbs,setCustomCarbs] = useState("");
   const [customFat,setCustomFat] = useState("");
   const [customCalcium,setCustomCalcium] = useState("");
+  const [exerciseDraft,setExerciseDraft] = useState({name:"",sets:"3",reps:"10",weight:""});
+  const [editingExerciseId,setEditingExerciseId] = useState(null);
+  const [showExerciseLibrary,setShowExerciseLibrary] = useState(false);
+  const [exerciseCategories,setExerciseCategories] = useState([]);
+  const [selectedExerciseCategory,setSelectedExerciseCategory] = useState(null);
+  const [catalogExercises,setCatalogExercises] = useState([]);
+  const [catalogSearch,setCatalogSearch] = useState("");
+  const [catalogCategoriesLoading,setCatalogCategoriesLoading] = useState(false);
+  const [catalogExercisesLoading,setCatalogExercisesLoading] = useState(false);
+  const [catalogError,setCatalogError] = useState("");
+  const [catalogRetry,setCatalogRetry] = useState(0);
+  const [selectedCatalogExercise,setSelectedCatalogExercise] = useState(null);
+  const [showCustomExerciseForm,setShowCustomExerciseForm] = useState(false);
+  const exerciseCatalogCacheRef = useRef({});
+  const exerciseLicenseMapRef = useRef({});
   const [toast,setToast] = useState("");
   const notify = (message) => { setToast(message); window.setTimeout(()=>setToast(""),3000); };
   const openDatePicker=()=>{
@@ -183,6 +208,65 @@ function App() {
   useEffect(()=>localStorage.setItem("fuelfit-profile",JSON.stringify(profile)),[profile]);
   useEffect(()=>localStorage.setItem("fuelfit-logs",JSON.stringify(logs)),[logs]);
   useEffect(()=>localStorage.setItem("fuelfit-expenses",JSON.stringify(expenses)),[expenses]);
+  useEffect(()=>{
+    setExerciseDraft({name:"",sets:"3",reps:"10",weight:""});
+    setEditingExerciseId(null);
+    setSelectedCatalogExercise(null);
+    setShowCustomExerciseForm(false);
+    setShowExerciseLibrary(false);
+  },[date]);
+  useEffect(()=>{
+    if(!showExerciseLibrary||exerciseCategories.length>0)return undefined;
+    let active=true;
+    const controller=new AbortController();
+    setCatalogCategoriesLoading(true);
+    setCatalogError("");
+    fetchExerciseCategories({signal:controller.signal}).then(({categories,licenses})=>{
+      if(!active)return;
+      exerciseLicenseMapRef.current=licenses;
+      setExerciseCategories(categories);
+      setSelectedExerciseCategory(current=>current??categories.find(item=>item.name==="Chest")?.id??categories[0]?.id??null);
+    }).catch(error=>{
+      if(!active||error.name==="AbortError")return;
+      setCatalogError(error.message);
+    }).finally(()=>{
+      if(active)setCatalogCategoriesLoading(false);
+    });
+    return ()=>{
+      active=false;
+      controller.abort();
+    };
+  },[showExerciseLibrary,exerciseCategories.length,catalogRetry]);
+  useEffect(()=>{
+    if(!showExerciseLibrary||selectedExerciseCategory===null)return undefined;
+    let active=true;
+    const controller=new AbortController();
+    const cachedExercises=exerciseCatalogCacheRef.current[selectedExerciseCategory];
+    if(cachedExercises) {
+      setCatalogExercises(cachedExercises);
+      setCatalogError("");
+      setCatalogExercisesLoading(false);
+      return ()=>{active=false;};
+    }
+
+    setCatalogExercises([]);
+    setCatalogExercisesLoading(true);
+    setCatalogError("");
+    fetchExercisesByCategory(selectedExerciseCategory,exerciseLicenseMapRef.current,{signal:controller.signal}).then(exercises=>{
+      if(!active)return;
+      exerciseCatalogCacheRef.current[selectedExerciseCategory]=exercises;
+      setCatalogExercises(exercises);
+    }).catch(error=>{
+      if(!active||error.name==="AbortError")return;
+      setCatalogError(error.message);
+    }).finally(()=>{
+      if(active)setCatalogExercisesLoading(false);
+    });
+    return ()=>{
+      active=false;
+      controller.abort();
+    };
+  },[showExerciseLibrary,selectedExerciseCategory,catalogRetry]);
   useEffect(()=>{
     if(authStatus!=="signed-in"||!dataReady)return;
     setSyncStatus("saving");
@@ -316,6 +400,7 @@ function App() {
   };
 
   const day = logs[date] || emptyDay();
+  const gymWorkout=day.gymWorkout||emptyGymWorkout();
   const profileName=[profile.firstName,profile.lastName].filter(Boolean).join(" ")||authUser?.username||"Your profile";
   const avatarText=profileInitials(profile,authUser?.username);
   const canCalculateTargets=Number.isInteger(Number(profile.age))&&Number(profile.age)>=18&&Number(profile.age)<=100&&
@@ -336,6 +421,109 @@ function App() {
   }),[day.meals]);
   const progress = (v,t) => Math.min(100, Math.round((v/Math.max(1,t))*100));
   const updateDay = (patch) => setLogs(prev=>({...prev,[date]:{...emptyDay(),...(prev[date]||{}),...patch}}));
+  const updateGymWorkout = (patch) => {
+    const current=logs[date]?.gymWorkout||emptyGymWorkout();
+    updateDay({workout:true,gymWorkout:{...current,...patch}});
+  };
+  const startWorkout = () => updateDay({workout:true,gymWorkout:day.gymWorkout||emptyGymWorkout()});
+  const markRestDay = () => updateDay({workout:false});
+  const submitExercise = (event) => {
+    event.preventDefault();
+    const name=exerciseDraft.name.trim();
+    const sets=Number(exerciseDraft.sets);
+    const reps=Number(exerciseDraft.reps);
+    const weight=Number(exerciseDraft.weight)||0;
+    if(!name||!Number.isInteger(sets)||sets<1||sets>100||!Number.isInteger(reps)||reps<1||reps>1_000||weight<0||weight>1_000) return;
+    const details=day.gymWorkout||emptyGymWorkout();
+    const exercise={
+      id:editingExerciseId||(crypto.randomUUID?crypto.randomUUID():String(Date.now()+Math.random())),
+      name,sets,reps,weight,
+      ...(exerciseDraft.catalogId?{catalogId:exerciseDraft.catalogId}:{}),
+      ...(exerciseDraft.muscleGroup?{muscleGroup:exerciseDraft.muscleGroup}:{}),
+      ...(exerciseDraft.imageUrl?{imageUrl:exerciseDraft.imageUrl}:{}),
+      ...(exerciseDraft.imageAuthor?{imageAuthor:exerciseDraft.imageAuthor}:{}),
+      ...(exerciseDraft.licenseName?{licenseName:exerciseDraft.licenseName}:{}),
+      ...(exerciseDraft.licenseUrl?{licenseUrl:exerciseDraft.licenseUrl}:{}),
+      ...(exerciseDraft.sourceUrl?{sourceUrl:exerciseDraft.sourceUrl}:{})
+    };
+    const exercises=editingExerciseId
+      ? details.exercises.map(item=>item.id===editingExerciseId?exercise:item)
+      : [...details.exercises,exercise];
+    updateDay({workout:true,gymWorkout:{...details,exercises}});
+    setExerciseDraft({name:"",sets:"3",reps:"10",weight:""});
+    setEditingExerciseId(null);
+    setSelectedCatalogExercise(null);
+    setShowCustomExerciseForm(false);
+    setShowExerciseLibrary(Boolean(exerciseDraft.catalogId));
+  };
+  const editExercise = (exercise) => {
+    setEditingExerciseId(exercise.id);
+    const catalogExercise=exercise.catalogId?{
+      catalogId:exercise.catalogId,
+      name:exercise.name,
+      category:exercise.muscleGroup||"",
+      imageUrl:exercise.imageUrl||"",
+      imageAuthor:exercise.imageAuthor||"",
+      licenseName:exercise.licenseName||"",
+      licenseUrl:exercise.licenseUrl||"",
+      sourceUrl:exercise.sourceUrl||""
+    }:null;
+    setSelectedCatalogExercise(catalogExercise);
+    setShowCustomExerciseForm(!catalogExercise);
+    setShowExerciseLibrary(false);
+    setExerciseDraft({
+      name:exercise.name,sets:String(exercise.sets),reps:String(exercise.reps),weight:String(exercise.weight),
+      catalogId:exercise.catalogId||"",muscleGroup:exercise.muscleGroup||"",imageUrl:exercise.imageUrl||"",
+      imageAuthor:exercise.imageAuthor||"",licenseName:exercise.licenseName||"",
+      licenseUrl:exercise.licenseUrl||"",sourceUrl:exercise.sourceUrl||""
+    });
+  };
+  const removeExercise = (id) => {
+    const details=day.gymWorkout||emptyGymWorkout();
+    updateDay({gymWorkout:{...details,exercises:details.exercises.filter(item=>item.id!==id)}});
+    if(editingExerciseId===id) {
+      setEditingExerciseId(null);
+      setExerciseDraft({name:"",sets:"3",reps:"10",weight:""});
+      setSelectedCatalogExercise(null);
+      setShowCustomExerciseForm(false);
+    }
+  };
+  const openExerciseLibrary = () => {
+    setShowExerciseLibrary(true);
+    setShowCustomExerciseForm(false);
+    setSelectedCatalogExercise(null);
+    setEditingExerciseId(null);
+    setCatalogSearch("");
+  };
+  const selectCatalogExercise = (exercise) => {
+    setSelectedCatalogExercise(exercise);
+    setShowCustomExerciseForm(false);
+    setEditingExerciseId(null);
+    setShowExerciseLibrary(false);
+    setExerciseDraft({
+      name:exercise.name,sets:"3",reps:"10",weight:"",
+      catalogId:exercise.catalogId,muscleGroup:exercise.category,imageUrl:exercise.imageUrl||"",
+      imageAuthor:exercise.imageAuthor||"",licenseName:exercise.licenseName||"",
+      licenseUrl:exercise.licenseUrl||"",sourceUrl:exercise.sourceUrl
+    });
+  };
+  const startCustomExercise = () => {
+    setSelectedCatalogExercise(null);
+    setShowExerciseLibrary(false);
+    setShowCustomExerciseForm(true);
+    setEditingExerciseId(null);
+    setExerciseDraft({name:"",sets:"3",reps:"10",weight:""});
+  };
+  const cancelExerciseEditor = () => {
+    setSelectedCatalogExercise(null);
+    setShowCustomExerciseForm(false);
+    setEditingExerciseId(null);
+    setExerciseDraft({name:"",sets:"3",reps:"10",weight:""});
+  };
+  const retryExerciseCatalog = () => {
+    if(selectedExerciseCategory!==null)delete exerciseCatalogCacheRef.current[selectedExerciseCategory];
+    setCatalogRetry(value=>value+1);
+  };
   const addFood = (food, qty, mealName) => {
     const q = Math.max(0.1,Number(qty)||1);
     const entry = {
@@ -412,6 +600,16 @@ function App() {
     }
     return result;
   },[logs]);
+  const workoutHistory=useMemo(()=>Object.entries(logs)
+    .filter(([loggedDate,entry])=>/^\d{4}-\d{2}-\d{2}$/.test(loggedDate)&&entry.workout)
+    .sort(([dateA],[dateB])=>dateB.localeCompare(dateA))
+    .slice(0,7),[logs]);
+  const visibleCatalogExercises=useMemo(()=>{
+    const search=catalogSearch.trim().toLocaleLowerCase();
+    return catalogExercises.filter(exercise=>!search||exercise.name.toLocaleLowerCase().includes(search));
+  },[catalogExercises,catalogSearch]);
+  const weeklyWorkoutGoal=4;
+  const weeklyWorkoutCount=week.filter(({key})=>(logs[key]||emptyDay()).workout).length;
   const maxProtein=Math.max(profile.protein,...week.map(x=>x.protein),1);
   const filteredFoods=FOOD_DB.filter(f=>(category==="All"||category==="Indian"&&f.indian||category==="Protein"&&f.protein>=5||category==="Calcium"&&f.calcium>=50||category==="Carbs"&&f.carbs>=15)&&f.name.toLowerCase().includes(query.toLowerCase()));
   const currentMonthKey=todayKey().slice(0,7);
@@ -434,7 +632,7 @@ function App() {
       <div className="brand"><div className="brand-mark"><Activity size={22}/></div><div><b>fuel<span>fit</span></b><small>YOUR DAILY NUTRITION</small></div></div>
       <div className="side-label">WORKSPACE</div>
       {[
-        ["Overview",BarChart3],["Daily Fuel",Utensils],["Expenses",Wallet],["Progress",Activity]
+        ["Overview",BarChart3],["Daily Fuel",Utensils],["Gym",Dumbbell],["Expenses",Wallet],["Progress",Activity]
       ].map(([name,Icon])=><button key={name} className={`nav-item ${tab===name?"active":""}`} onClick={()=>setTab(name)}><Icon size={18}/>{name}</button>)}
       <div className="side-label second">PERSONAL</div>
       <button className="nav-item" onClick={()=>setShowProfile(true)}><Settings size={18}/>Profile & targets</button>
@@ -535,6 +733,123 @@ function App() {
         </div>
       </>}
 
+      {tab==="Gym" && <div className="gym-page">
+        <div className="section-heading gym-page-heading">
+          <div><span className="gym-heading-kicker">YOUR TRAINING SPACE</span><h2>Build your strength</h2><p>Log your sessions and keep showing up for yourself.</p></div>
+          <span className="gym-goal-label"><Activity size={14}/> Weekly goal · {weeklyWorkoutGoal} sessions</span>
+        </div>
+        <section className="gym-week-card">
+          <div className="gym-week-copy">
+            <span className="gym-heading-kicker">WEEKLY MOMENTUM</span>
+            <h3>{weeklyWorkoutCount===0?"Your week starts here":weeklyWorkoutCount>=weeklyWorkoutGoal?"Goal reached. Keep moving.":"One session at a time."}</h3>
+            <p>{weeklyWorkoutCount>=weeklyWorkoutGoal?"You've hit your workout goal this week.":`${weeklyWorkoutGoal-weeklyWorkoutCount} more ${weeklyWorkoutGoal-weeklyWorkoutCount===1?"session":"sessions"} to reach your weekly goal.`}</p>
+            <div className="gym-week-markers" aria-hidden="true">
+              {Array.from({length:weeklyWorkoutGoal},(_,index)=><span key={index} className={index<weeklyWorkoutCount?"complete":""}/>)}
+            </div>
+          </div>
+          <div className="gym-week-ring" role="progressbar" aria-label="Weekly workout goal" aria-valuemin="0" aria-valuemax={weeklyWorkoutGoal} aria-valuenow={Math.min(weeklyWorkoutCount,weeklyWorkoutGoal)} style={{"--week-progress":`${Math.min(100,weeklyWorkoutCount/weeklyWorkoutGoal*100)}%`}}>
+            <span><b>{weeklyWorkoutCount}</b><small>of {weeklyWorkoutGoal}</small></span>
+          </div>
+        </section>
+        <section className="gym-checkin panel">
+          <div>
+            <span className="eyebrow">DAILY CHECK-IN · {dateLabel(date).toUpperCase()}</span>
+            <h2>Did you work out?</h2>
+            <p>Log a session or mark today as a rest day.</p>
+          </div>
+          <div className="gym-status-actions">
+            <button type="button" className={`gym-status-option ${day.workout?"selected":""}`} aria-pressed={day.workout} onClick={startWorkout}><Check size={17}/> Yes, I worked out</button>
+            <button type="button" className={`gym-status-option ${!day.workout?"selected":""}`} aria-pressed={!day.workout} onClick={markRestDay}><Activity size={17}/> Rest day</button>
+          </div>
+        </section>
+
+        {day.workout ? <div className="gym-layout">
+          <section className="panel gym-session-panel">
+            <div className="panel-heading"><div><h3><Dumbbell size={17}/> Workout details</h3><p>Build a simple log for this session.</p></div><span className="gym-session-date">{dateLabel(date)}</span></div>
+            <div className="gym-session-fields">
+              <label>Workout type<select value={gymWorkout.type} onChange={event=>updateGymWorkout({type:event.target.value})}><option>Strength training</option><option>Cardio</option><option>Yoga / mobility</option><option>Sports</option><option>Other</option></select></label>
+              <label>Duration (minutes)<input type="number" min="0" max="1440" step="1" value={gymWorkout.duration} onChange={event=>{const value=event.target.value;const duration=Number(value);if(value===""||Number.isInteger(duration)&&duration>=0&&duration<=1440)updateGymWorkout({duration:value===""?0:duration});}}/></label>
+            </div>
+            <div className="gym-exercises">
+              <div className="gym-section-heading">
+                <div><h4>Exercises</h4><p>Choose a movement and set your reps, sets, and load.</p></div>
+                <div className="gym-exercise-toolbar">
+                  <span>{gymWorkout.exercises.length} / 50</span>
+                  <button type="button" className="secondary-btn" onClick={openExerciseLibrary}><Search size={14}/> Exercise library</button>
+                  <button type="button" className="icon-btn gym-custom-exercise" aria-label="Add a custom exercise" title="Add a custom exercise" onClick={startCustomExercise}><Plus size={16}/></button>
+                </div>
+              </div>
+              {showExerciseLibrary&&<section className="gym-exercise-library" aria-label="Exercise library">
+                <div className="gym-library-heading">
+                  <div><h5>Find an exercise</h5><p>Browse by muscle group or search the catalog.</p></div>
+                  <button type="button" className="icon-btn" aria-label="Close exercise library" onClick={()=>setShowExerciseLibrary(false)}><X size={16}/></button>
+                </div>
+                {catalogCategoriesLoading?<p className="gym-library-message">Loading muscle groups…</p>:exerciseCategories.length>0&&<>
+                  <div className="gym-category-tabs" role="tablist" aria-label="Muscle group">
+                    {exerciseCategories.map(group=><button type="button" role="tab" aria-selected={selectedExerciseCategory===group.id} className={selectedExerciseCategory===group.id?"selected":""} key={group.id} onClick={()=>{setSelectedExerciseCategory(group.id);setCatalogSearch("");}}>{gymCategoryLabel(group.name)}</button>)}
+                  </div>
+                  <label className="gym-library-search"><Search size={15}/><input type="search" aria-label="Search exercises" placeholder={`Search ${gymCategoryLabel(exerciseCategories.find(group=>group.id===selectedExerciseCategory)?.name||"")} exercises`} value={catalogSearch} onChange={event=>setCatalogSearch(event.target.value)}/></label>
+                  {catalogError?<div className="gym-library-error" role="alert"><p>{catalogError}</p><button type="button" className="secondary-btn" onClick={retryExerciseCatalog}>Retry</button></div>:catalogExercisesLoading?<p className="gym-library-message">Loading exercises…</p>:visibleCatalogExercises.length?<div className="gym-catalog-grid">
+                    {visibleCatalogExercises.map(exercise=><article className="gym-catalog-card" key={exercise.catalogId}>
+                      <ExerciseImage exercise={exercise}/>
+                      <div className="gym-catalog-card-copy">
+                        <span className="gym-catalog-category">{gymCategoryLabel(exercise.category)}</span>
+                        <b>{exercise.name}</b>
+                        {exercise.imageUrl?<small className="gym-image-credit"><a href={exercise.sourceUrl} target="_blank" rel="noreferrer">Image by {exercise.imageAuthor||"contributor"}</a>{exercise.licenseName&&exercise.licenseUrl&&<> · <a href={exercise.licenseUrl} target="_blank" rel="noreferrer">{exercise.licenseName}</a></>}</small>:<small className="gym-image-credit">No image available</small>}
+                        <button type="button" className="gym-select-exercise" disabled={gymWorkout.exercises.length>=50} onClick={()=>selectCatalogExercise(exercise)}>Select</button>
+                      </div>
+                    </article>)}
+                  </div>:<p className="gym-library-message">{catalogExercises.length?"No matches. Try another search.":"No exercises found in this group."}</p>}
+                  <p className="gym-catalog-credit">Exercise catalog from <a href="https://wger.de" target="_blank" rel="noreferrer">wger</a>. Individual image credits and licenses are shown where available.</p>
+                </>}
+                {!catalogCategoriesLoading&&!exerciseCategories.length&&catalogError&&<div className="gym-library-error" role="alert"><p>{catalogError}</p><button type="button" className="secondary-btn" onClick={retryExerciseCatalog}>Retry</button></div>}
+              </section>}
+              {(selectedCatalogExercise||showCustomExerciseForm||editingExerciseId)&&<form className={`gym-exercise-form ${selectedCatalogExercise?"catalog-selected":""}`} onSubmit={submitExercise}>
+                {selectedCatalogExercise?<div className="gym-selected-exercise"><ExerciseImage exercise={selectedCatalogExercise}/><div><small>SELECTED EXERCISE</small><b>{selectedCatalogExercise.name}</b><span>{gymCategoryLabel(selectedCatalogExercise.category)}</span></div></div>:<label>Exercise<input type="text" maxLength="100" placeholder="e.g. Squat, bench press, running" value={exerciseDraft.name} onChange={event=>setExerciseDraft({...exerciseDraft,name:event.target.value})} required/></label>}
+                <label>Sets<input type="number" min="1" max="100" step="1" value={exerciseDraft.sets} onChange={event=>setExerciseDraft({...exerciseDraft,sets:event.target.value})} required/></label>
+                <label>Reps<input type="number" min="1" max="1000" step="1" value={exerciseDraft.reps} onChange={event=>setExerciseDraft({...exerciseDraft,reps:event.target.value})} required/></label>
+                <label>Load (kg)<input type="number" min="0" max="1000" step="0.5" placeholder="Bodyweight" value={exerciseDraft.weight} onChange={event=>setExerciseDraft({...exerciseDraft,weight:event.target.value})}/></label>
+                <button className="primary-btn" type="submit" disabled={gymWorkout.exercises.length>=50&&!editingExerciseId}><Plus size={15}/>{editingExerciseId?"Save":"Add to workout"}</button>
+                <button className="secondary-btn gym-cancel-edit" type="button" onClick={cancelExerciseEditor}>Cancel</button>
+              </form>}
+              {!selectedCatalogExercise&&!showCustomExerciseForm&&!editingExerciseId&&<div className="gym-custom-prompt">Select an exercise from the library or <button type="button" onClick={startCustomExercise}>add a custom movement</button>.</div>}
+              {gymWorkout.exercises.length?<div className="gym-exercise-list">
+                {gymWorkout.exercises.map(exercise=><div className="gym-exercise-row" key={exercise.id}>
+                  <ExerciseImage exercise={exercise} compact/>
+                  <div className="gym-exercise-info"><b>{exercise.name}</b><small>{exercise.sets} sets × {exercise.reps} reps · {exercise.weight?`${exercise.weight} kg`:"Bodyweight"}</small>{exercise.imageUrl&&<small className="gym-image-credit"><a href={exercise.sourceUrl} target="_blank" rel="noreferrer">Image by {exercise.imageAuthor||"contributor"}</a>{exercise.licenseName&&exercise.licenseUrl&&<> · <a href={exercise.licenseUrl} target="_blank" rel="noreferrer">{exercise.licenseName}</a></>}</small>}</div>
+                  <button type="button" className="icon-btn" aria-label={`Edit ${exercise.name}`} onClick={()=>editExercise(exercise)}><Pencil size={14}/></button>
+                  <button type="button" className="delete-btn" aria-label={`Remove ${exercise.name}`} onClick={()=>removeExercise(exercise.id)}><Trash2 size={15}/></button>
+                </div>)}
+              </div>:<div className="gym-empty-exercises">No exercises added yet. Browse the catalog or add your own exercise.</div>}
+            </div>
+            <label className="gym-notes">Session notes<textarea rows="3" maxLength="1000" placeholder="How did the workout feel? Add any notes." value={gymWorkout.notes} onChange={event=>updateGymWorkout({notes:event.target.value})}/></label>
+          </section>
+          <aside className="panel gym-session-summary">
+            <span className="eyebrow">SESSION SUMMARY</span>
+            <h3>{gymWorkout.type}</h3>
+            <div className="gym-summary-stat"><span>Duration</span><b>{gymWorkout.duration} min</b></div>
+            <div className="gym-summary-stat"><span>Exercises</span><b>{gymWorkout.exercises.length}</b></div>
+            <div className="gym-summary-stat"><span>Total sets</span><b>{gymWorkout.exercises.reduce((total,exercise)=>total+exercise.sets,0)}</b></div>
+            <p className="helper-text">Your workout is saved with the selected date and included in weekly workout-day progress.</p>
+          </aside>
+        </div>:<section className="panel gym-rest-card">
+          <div className="gym-rest-icon"><Activity size={22}/></div>
+          <div><h3>{day.gymWorkout?"Rest day selected":"No workout logged yet"}</h3><p>{day.gymWorkout?"Your existing exercise details are kept if you switch back to a workout.":"Mark a workout above to add exercises, duration, and notes."}</p></div>
+        </section>}
+
+        <section className="panel gym-history">
+          <div className="panel-heading"><div><h3>Recent workouts</h3><p>Your latest logged training days.</p></div><Dumbbell size={18}/></div>
+          {workoutHistory.length?<div className="gym-history-list">{workoutHistory.map(([loggedDate,entry])=>{
+            const session=entry.gymWorkout;
+            return <button type="button" className="gym-history-row" key={loggedDate} onClick={()=>setDate(loggedDate)}>
+              <span className="gym-history-date">{dateLabel(loggedDate)}</span>
+              <span className="gym-history-description"><b>{session?.type||"Workout"}</b><small>{session?.exercises?.length?`${session.exercises.length} exercises · ${session.duration||0} min`:"Workout marked complete"}</small></span>
+              <ChevronDown size={15}/>
+            </button>;
+          })}</div>:<p className="gym-history-empty">No workouts logged yet. Your completed sessions will appear here.</p>}
+        </section>
+      </div>}
+
       {tab==="Expenses" && <>
         <div className="section-heading"><div><h2>Monthly expenses</h2><p>Add, update, and review your daily spending and notes.</p></div><label className="expense-month-picker">Month<input type="month" value={expenseMonth} onChange={e=>setExpenseMonth(e.target.value||todayKey().slice(0,7))}/></label></div>
         <section className="expense-summary-grid">
@@ -574,7 +889,7 @@ function App() {
         </div>
       </>}
 
-      {tab==="Progress" && <><div className="section-heading"><div><h2>Your progress</h2><p>Consistency beats perfection. Review your last seven days.</p></div></div><section className="macro-grid"><MacroCard title="Avg. protein" value={round(week.reduce((a,b)=>a+b.protein,0)/7)} target={profile.protein} unit="g/day" icon={Dumbbell} color="green"/><MacroCard title="Avg. calories" value={Math.round(week.reduce((a,b)=>a+b.kcal,0)/7)} target={profile.calories} unit="kcal/day" icon={Flame} color="orange"/><MacroCard title="Workout days" value={week.filter(x=>(logs[x.key]||{}).workout).length} target={4} unit="days" icon={Activity} color="blue"/><MacroCard title="Logged days" value={week.filter(x=>x.kcal>0).length} target={7} unit="days" icon={CalendarDays} color="purple"/></section><section className="panel weekly-panel"><div className="panel-heading"><div><h3>Daily protein</h3><p>Grams of protein logged each day</p></div></div><div className="chart">{week.map(d=><div className="chart-col" key={d.key}><div className="bar-wrap"><div className="target-line" style={{bottom:`${Math.min(100,profile.protein/maxProtein*100)}%`}}></div><div className={`bar ${d.protein>=profile.protein?"hit":""}`} style={{height:`${Math.max(d.protein?4:0,d.protein/maxProtein*100)}%`}}></div></div><small>{d.label}</small><b>{Math.round(d.protein)}g</b></div>)}</div></section><section className="panel workout-panel"><div><h3><Dumbbell size={18}/> Workout completed today?</h3><p>Mark your training day to keep your weekly consistency visible.</p></div><button className={`workout-toggle ${day.workout?"done":""}`} onClick={()=>updateDay({workout:!day.workout})}>{day.workout?<><Check size={16}/> Completed</>:<>Mark complete</>}</button></section></>}
+      {tab==="Progress" && <><div className="section-heading"><div><h2>Your progress</h2><p>Consistency beats perfection. Review your last seven days.</p></div></div><section className="macro-grid"><MacroCard title="Avg. protein" value={round(week.reduce((a,b)=>a+b.protein,0)/7)} target={profile.protein} unit="g/day" icon={Dumbbell} color="green"/><MacroCard title="Avg. calories" value={Math.round(week.reduce((a,b)=>a+b.kcal,0)/7)} target={profile.calories} unit="kcal/day" icon={Flame} color="orange"/><MacroCard title="Workout days" value={weeklyWorkoutCount} target={weeklyWorkoutGoal} unit="days" icon={Activity} color="blue"/><MacroCard title="Logged days" value={week.filter(x=>x.kcal>0).length} target={7} unit="days" icon={CalendarDays} color="purple"/></section><section className="panel weekly-panel"><div className="panel-heading"><div><h3>Daily protein</h3><p>Grams of protein logged each day</p></div></div><div className="chart">{week.map(d=><div className="chart-col" key={d.key}><div className="bar-wrap"><div className="target-line" style={{bottom:`${Math.min(100,profile.protein/maxProtein*100)}%`}}></div><div className={`bar ${d.protein>=profile.protein?"hit":""}`} style={{height:`${Math.max(d.protein?4:0,d.protein/maxProtein*100)}%`}}></div></div><small>{d.label}</small><b>{Math.round(d.protein)}g</b></div>)}</div></section><section className="panel workout-panel"><div><h3><Dumbbell size={18}/> Workout completed today?</h3><p>Log your workout type, exercises, sets, and session notes in the Gym module.</p></div><button className={`workout-toggle ${day.workout?"done":""}`} onClick={()=>setTab("Gym")}><Dumbbell size={16}/>{day.workout?"Review workout":"Open Gym"}</button></section></>}
 
       <footer>FuelFit · Your diary, expenses, and profile sync to your private account. <button onClick={()=>setShowProfile(true)}>Edit profile & targets</button></footer>
     </main>

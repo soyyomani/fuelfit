@@ -81,6 +81,7 @@ npm run build
 
 - Food diary and profile with automatic cloud sync for signed-in accounts; local browser storage is also used as a cache.
 - First/last-name profile, initials avatar, and a daily food timeline grouped by meal.
+- Dedicated Gym log for workout/rest days, training type, duration, notes, and recent sessions. The exercise library browses the [wger public API](https://wger.de/api/v2/) by muscle group, shows available images with author/license credits, and supports custom movements; entries without catalog images use an icon fallback.
 - Adult nutrition-target estimates using the Mifflin–St Jeor resting-energy equation, activity level, and goal; targets remain editable. Protein and calcium values are general starting estimates, not medical advice.
 - Monthly expense tracking with multiple editable transactions per day, expandable daily history, notes, INR amounts, and payment methods including Google Pay, PhonePe, iMobile Pay, and Paytm.
 - Searchable food list, Indian-food filter, custom food entries, water and workout tracking.
