@@ -1,5 +1,5 @@
-const AUTH_ENDPOINT = "/.netlify/functions/auth";
-const DATA_ENDPOINT = "/.netlify/functions/data";
+const AUTH_ENDPOINT = "/api/auth";
+const DATA_ENDPOINT = "/api/data";
 
 async function requestJson(url, options = {}) {
   const response = await fetch(url, {
@@ -11,7 +11,8 @@ async function requestJson(url, options = {}) {
   const body = contentType.includes("application/json") ? await response.json() : null;
 
   if (!response.ok) {
-    const error = new Error(body?.error || `Request failed (${response.status}).`);
+    const message = typeof body?.error === "string" ? body.error : `Request failed (${response.status}).`;
+    const error = new Error(message);
     error.status = response.status;
     throw error;
   }

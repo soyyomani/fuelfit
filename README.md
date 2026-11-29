@@ -1,13 +1,13 @@
 # FuelFit
 
-FuelFit is a React nutrition tracker with Netlify Functions, MongoDB Atlas persistence, and username/password accounts.
+FuelFit is a React nutrition tracker with Vercel or Netlify Functions, MongoDB Atlas persistence, and username/password accounts.
 
 ## Requirements
 
 - Node.js 22.12 or newer
 - npm
 - A MongoDB Atlas database for cloud accounts
-- A Netlify site for deployment
+- A Vercel or Netlify site for deployment
 
 ## Run locally
 
@@ -31,7 +31,7 @@ FuelFit is a React nutrition tracker with Netlify Functions, MongoDB Atlas persi
    SESSION_SECRET=<random-secret-at-least-32-characters>
    ```
 
-3. Start the frontend and Netlify Functions together:
+3. Start the frontend and API functions together:
 
    ```bash
    npm run dev
@@ -51,16 +51,22 @@ The app does not ship with a pre-created account or a hard-coded password. On fi
 
 Usernames are case-insensitive. There is currently no email verification or password-reset flow; users who forget their password cannot recover the account through the app.
 
-## Deploy to Netlify
+## Deploy to Vercel
 
-1. Push the project to a Git provider and connect the repository to Netlify.
-2. In Netlify site environment variables, add:
+1. Import the GitHub repository into Vercel and use the Vite preset.
+2. In **Project Settings → Environment Variables**, add:
    - `MONGODB_URI`
    - `MONGODB_DB` (for example, `fuelfit`)
    - `SESSION_SECRET` (a unique random secret of at least 32 characters)
-3. Deploy. `netlify.toml` configures the Vite build, `dist` publish directory, Functions directory, and Node.js 22 runtime.
+3. Apply the variables to Production and any Preview environments you use, then redeploy. Vercel discovers the API functions under `api/`.
 
-Never put production credentials in `.env.example`, frontend code, or a committed `.env` file. `.env` is ignored by Git.
+## Deploy to Netlify
+
+1. Connect the GitHub repository to Netlify.
+2. In Netlify site environment variables, add `MONGODB_URI`, `MONGODB_DB`, and `SESSION_SECRET`.
+3. Deploy. `netlify.toml` configures the Vite build, `dist` publish directory, Functions directory, and `/api/*` rewrites.
+
+Never put production credentials in frontend code or a committed `.env` file. `.env` is ignored by Git. Configure Atlas Network Access to allow the chosen hosting provider's outbound connections.
 
 ## Checks
 

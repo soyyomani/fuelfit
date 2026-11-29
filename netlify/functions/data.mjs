@@ -63,7 +63,7 @@ function isValidExpenses(expenses) {
 }
 
 function configurationError() {
-  if (!process.env.MONGODB_URI) return "Set MONGODB_URI in your Netlify environment variables.";
+  if (!process.env.MONGODB_URI) return "Set MONGODB_URI in your deployment environment variables.";
   if (!process.env.SESSION_SECRET || Buffer.byteLength(process.env.SESSION_SECRET) < 32) {
     return "Set SESSION_SECRET to a random value at least 32 characters long.";
   }
