@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 
 const scryptAsync = promisify(scrypt);
 const COOKIE_NAME = "fuelfit_session";
-const SESSION_SECONDS = 60 * 60 * 24 * 7;
+const SESSION_SECONDS = 10 * 60;
 const SCRYPT_BYTES = 64;
 
 function getSessionSecret() {
@@ -41,9 +41,11 @@ export async function verifyPassword(password, storedHash) {
 }
 
 export function createSessionCookie(userId) {
+  const issuedAt = Math.floor(Date.now() / 1000);
   const payload = Buffer.from(JSON.stringify({
     sub: String(userId),
-    exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS
+    iat: issuedAt,
+    exp: issuedAt + SESSION_SECONDS
   })).toString("base64url");
   const signature = createHmac("sha256", getSessionSecret()).update(payload).digest("base64url");
   const secure = process.env.CONTEXT === "dev" ? "" : "; Secure";
@@ -69,7 +71,13 @@ export function readSession(request) {
 
   try {
     const session = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    if (typeof session.sub !== "string" || !Number.isInteger(session.exp) || session.exp <= Date.now() / 1000) return null;
+    if (
+      typeof session.sub !== "string" ||
+      !Number.isInteger(session.iat) ||
+      !Number.isInteger(session.exp) ||
+      session.exp - session.iat !== SESSION_SECONDS ||
+      session.exp <= Date.now() / 1000
+    ) return null;
     return { userId: session.sub };
   } catch (error) {
     if (error instanceof SyntaxError) return null;

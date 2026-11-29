@@ -1,7 +1,7 @@
 import { ObjectId } from "mongodb";
 import { jsonResponse, readJsonBody } from "./_shared/http.mjs";
 import { getUsersCollection } from "./_shared/mongo.mjs";
-import { readSession } from "./_shared/security.mjs";
+import { clearSessionCookie, createSessionCookie, readSession } from "./_shared/security.mjs";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const isText = (value, maximumLength) => typeof value === "string" && value.length <= maximumLength;
@@ -16,7 +16,12 @@ function isDateKey(value) {
 
 function isValidProfile(profile) {
   if (!isRecord(profile)) return false;
-  if (!isText(profile.name, 80) || !isText(profile.goal, 100)) return false;
+  if (!isText(profile.firstName ?? "", 60) || !isText(profile.lastName ?? "", 60) || !isText(profile.goal, 100)) return false;
+  if (profile.name !== undefined && !isText(profile.name, 80)) return false;
+  if (profile.age !== undefined && profile.age !== "" && (!Number.isInteger(profile.age) || profile.age < 18 || profile.age > 100)) return false;
+  if (profile.formulaSex !== undefined && !["female", "male", "average"].includes(profile.formulaSex)) return false;
+  if (profile.activityLevel !== undefined && profile.activityLevel !== "" &&
+    !["sedentary", "lightlyActive", "moderatelyActive", "veryActive", "extraActive"].includes(profile.activityLevel)) return false;
   return ["weight", "height", "calories", "protein", "carbs", "fat", "calcium"].every(key => isAmount(profile[key]));
 }
 
@@ -76,7 +81,9 @@ export default async (request) => {
     return jsonResponse({ error: "Method not allowed." }, 405);
   }
   const session = readSession(request);
-  if (!session || !ObjectId.isValid(session.userId)) return jsonResponse({ error: "Please sign in." }, 401);
+  if (!session || !ObjectId.isValid(session.userId)) {
+    return jsonResponse({ error: "Please sign in." }, 401, { "Set-Cookie": clearSessionCookie() });
+  }
 
   try {
     const users = await getUsersCollection();
@@ -87,8 +94,12 @@ export default async (request) => {
         { _id: userId },
         { projection: { profile: 1, logs: 1, expenses: 1 } }
       );
-      if (!user) return jsonResponse({ error: "Account not found. Please sign in again." }, 401);
-      return jsonResponse({ profile: user.profile || null, logs: user.logs || {}, expenses: user.expenses || [] });
+      if (!user) return jsonResponse({ error: "Account not found. Please sign in again." }, 401, { "Set-Cookie": clearSessionCookie() });
+      return jsonResponse(
+        { profile: user.profile || null, logs: user.logs || {}, expenses: user.expenses || [] },
+        200,
+        { "Set-Cookie": createSessionCookie(session.userId) }
+      );
     }
 
     const body = await readJsonBody(request);
@@ -106,8 +117,8 @@ export default async (request) => {
       { _id: userId },
       { $set: { profile: body.profile, logs: body.logs, expenses: body.expenses, updatedAt: new Date() } }
     );
-    if (!result.matchedCount) return jsonResponse({ error: "Account not found. Please sign in again." }, 401);
-    return jsonResponse({ saved: true });
+    if (!result.matchedCount) return jsonResponse({ error: "Account not found. Please sign in again." }, 401, { "Set-Cookie": clearSessionCookie() });
+    return jsonResponse({ saved: true }, 200, { "Set-Cookie": createSessionCookie(session.userId) });
   } catch (error) {
     console.error("FuelFit data request failed.", error);
     return jsonResponse({ error: "Cloud data service is temporarily unavailable." }, 500);

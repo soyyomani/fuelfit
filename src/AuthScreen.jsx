@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Activity, CircleHelp } from "lucide-react";
 
-function AuthScreen({ onAuthenticate, onRetry, unavailableMessage }) {
+function AuthScreen({ onAuthenticate, onRetry, unavailableMessage, notice }) {
   const [mode, setMode] = useState("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -29,6 +29,7 @@ function AuthScreen({ onAuthenticate, onRetry, unavailableMessage }) {
       <h1>{registering ? "Create your account" : "Welcome back"}</h1>
       <p className="auth-intro">{registering ? "Create an account to save your profile and diary in your private cloud account." : "Sign in to sync your meals and progress across devices."}</p>
 
+      {notice && <p className="auth-notice" role="status">{notice}</p>}
       {unavailableMessage && <div className="auth-warning"><CircleHelp size={17}/><span>{unavailableMessage}</span><button type="button" onClick={onRetry}>Retry</button></div>}
       {error && <p className="auth-error" role="alert">{error}</p>}
 

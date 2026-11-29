@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import AuthScreen from "./AuthScreen.jsx";
 import { authenticate as authenticateAccount, checkSession, endSession, loadAccountData, saveAccountData } from "./api.js";
+import { calculateNutritionTargets } from "./nutrition.js";
+import "./profile-diary.css";
 import {
   Activity, Apple, BarChart3, CalendarDays, Check, ChevronDown,
   CircleHelp, Dumbbell, Flame, Plus, Search, Settings, Sparkles,
@@ -46,7 +48,8 @@ const FOOD_DB = [
 ];
 
 const INITIAL_PROFILE = {
-  name: "Your profile", weight: 73, height: 168, goal: "Muscle gain + strength",
+  firstName: "", lastName: "", age: "", formulaSex: "average", activityLevel: "",
+  weight: 73, height: 168, goal: "Muscle gain + strength",
   calories: 2400, protein: 130, carbs: 280, fat: 75, calcium: 1000
 };
 
@@ -62,16 +65,33 @@ const readStore = (key, fallback) => {
 const round = (n) => Math.round((n + Number.EPSILON) * 10) / 10;
 const sum = (items, key) => round(items.reduce((a,b)=>a + (Number(b[key]) || 0),0));
 const normalizeProfile = (profile) => {
-  const normalized={...INITIAL_PROFILE,...(profile&&typeof profile==="object"?profile:{})};
+  const saved=profile&&typeof profile==="object"?profile:{};
+  const legacyName=typeof saved.name==="string"&&saved.name!=="Your profile"?saved.name.trim():"";
+  const [legacyFirstName="",...legacyLastName]=legacyName.split(/\s+/);
+  const normalized={
+    ...INITIAL_PROFILE,
+    ...saved,
+    firstName:typeof saved.firstName==="string"?saved.firstName:legacyFirstName,
+    lastName:typeof saved.lastName==="string"?saved.lastName:legacyLastName.join(" "),
+    age:saved.age??"",
+    formulaSex:["female","male","average"].includes(saved.formulaSex)?saved.formulaSex:"average",
+    activityLevel:saved.activityLevel??""
+  };
+  delete normalized.name;
   delete normalized.diet;
   delete normalized.avoidIngredients;
   return normalized;
+};
+const profileInitials = (profile,fallback="FF") => {
+  const initials=`${profile.firstName?.trim().charAt(0)||""}${profile.lastName?.trim().charAt(0)||""}`.toUpperCase();
+  return initials||fallback.trim().slice(0,2).toUpperCase()||"FF";
 };
 
 function App() {
   const [authStatus,setAuthStatus] = useState("checking");
   const [authUser,setAuthUser] = useState(null);
   const [authError,setAuthError] = useState("");
+  const [authNotice,setAuthNotice] = useState("");
   const [authCheck,setAuthCheck] = useState(0);
   const [dataReady,setDataReady] = useState(false);
   const [syncStatus,setSyncStatus] = useState("saved");
@@ -91,6 +111,7 @@ function App() {
   const [editingExpenseId,setEditingExpenseId] = useState(null);
   const [expenseError,setExpenseError] = useState("");
   const expenseTitleRef=useRef(null);
+  const datePickerRef=useRef(null);
   const [showAdd,setShowAdd] = useState(false);
   const [showProfile,setShowProfile] = useState(false);
   const [query,setQuery] = useState("");
@@ -105,6 +126,29 @@ function App() {
   const [customFat,setCustomFat] = useState("");
   const [customCalcium,setCustomCalcium] = useState("");
   const [toast,setToast] = useState("");
+  const notify = (message) => { setToast(message); window.setTimeout(()=>setToast(""),3000); };
+  const openDatePicker=()=>{
+    const picker=datePickerRef.current;
+    if(!picker)return;
+    if(typeof picker.showPicker==="function") {
+      picker.showPicker();
+      return;
+    }
+    picker.focus();
+    picker.click();
+  };
+  const clearAccountState = () => {
+    localStorage.removeItem("fuelfit-profile");
+    localStorage.removeItem("fuelfit-logs");
+    localStorage.removeItem("fuelfit-expenses");
+    setProfile(INITIAL_PROFILE);
+    setLogs({});
+    setExpenses([]);
+    setDataReady(false);
+    setAuthUser(null);
+    setSyncStatus("saved");
+    setSyncError("");
+  };
 
   useEffect(()=>{
     let active=true;
@@ -119,6 +163,7 @@ function App() {
         setLogs(accountData.logs||{});
         setExpenses(Array.isArray(accountData.expenses)?accountData.expenses:[]);
         setAuthUser(session.user);
+        setAuthNotice("");
         setDataReady(true);
         setAuthStatus("signed-in");
       } catch(error) {
@@ -153,13 +198,85 @@ function App() {
     return ()=>window.clearTimeout(timeout);
   },[authStatus,dataReady,profile,logs,expenses,syncRetry]);
 
+  useEffect(()=>{
+    if(authStatus!=="signed-in")return undefined;
+    const idleLimit=10*60*1000;
+    const sessionRefreshInterval=4*60*1000;
+    let active=true;
+    let lastActivity=Date.now();
+    let lastRefresh=Date.now();
+    let idleTimeout;
+
+    const signOutForInactivity=async(message)=>{
+      if(!active)return;
+      active=false;
+      window.clearTimeout(idleTimeout);
+      setAuthNotice(message);
+      setAuthStatus("signed-out");
+      clearAccountState();
+      try {
+        await endSession();
+      } catch(error) {
+        console.error("Could not clear the session cookie after automatic sign-out.",error);
+        setAuthNotice(`${message} The session cookie will expire within 10 minutes.`);
+      }
+    };
+    const scheduleIdleTimeout=()=>{
+      window.clearTimeout(idleTimeout);
+      idleTimeout=window.setTimeout(
+        ()=>void signOutForInactivity("You were signed out after 10 minutes of inactivity."),
+        idleLimit
+      );
+    };
+    const handleActivity=()=>{
+      const now=Date.now();
+      if(now-lastActivity>=idleLimit) {
+        void signOutForInactivity("You were signed out after 10 minutes of inactivity.");
+        return;
+      }
+      lastActivity=now;
+      scheduleIdleTimeout();
+      if(now-lastRefresh>=sessionRefreshInterval) {
+        lastRefresh=now;
+        checkSession().catch(error=>{
+          if(error.status===401) {
+            void signOutForInactivity("Your session expired. Please sign in again.");
+            return;
+          }
+          console.error("Could not refresh the active session.",error);
+          setToast("Unable to refresh your session. Check your connection.");
+        });
+      }
+    };
+    const handleVisibility=()=>{
+      if(document.visibilityState==="visible")handleActivity();
+    };
+
+    scheduleIdleTimeout();
+    for(const eventName of ["pointerdown","keydown","touchstart","scroll"]) {
+      document.addEventListener(eventName,handleActivity,{passive:true});
+    }
+    window.addEventListener("focus",handleActivity);
+    document.addEventListener("visibilitychange",handleVisibility);
+    return ()=>{
+      active=false;
+      window.clearTimeout(idleTimeout);
+      for(const eventName of ["pointerdown","keydown","touchstart","scroll"]) {
+        document.removeEventListener(eventName,handleActivity);
+      }
+      window.removeEventListener("focus",handleActivity);
+      document.removeEventListener("visibilitychange",handleVisibility);
+    };
+  },[authStatus]);
+
   const handleAuthenticate=async(action,username,password)=>{
     const session=await authenticateAccount(action,username,password);
     if(action==="register") {
-      const migratedProfile={...profile,name:profile.name==="Your profile"?username:profile.name};
+      const migratedProfile=normalizeProfile({...profile,firstName:profile.firstName||username});
       setProfile(migratedProfile);
       setAuthUser(session.user);
       setAuthStatus("signed-in");
+      setAuthNotice("");
       setDataReady(false);
       try {
         await saveAccountData({profile:migratedProfile,logs,expenses});
@@ -180,6 +297,7 @@ function App() {
     setAuthUser(session.user);
     setDataReady(true);
     setSyncStatus("saved");
+    setAuthNotice("");
     setAuthStatus("signed-in");
   };
 
@@ -188,16 +306,9 @@ function App() {
     try {
       await saveAccountData({profile,logs,expenses});
       await endSession();
-      localStorage.removeItem("fuelfit-profile");
-      localStorage.removeItem("fuelfit-logs");
-      localStorage.removeItem("fuelfit-expenses");
-      setProfile(INITIAL_PROFILE);
-      setLogs({});
-      setExpenses([]);
-      setDataReady(false);
-      setAuthUser(null);
+      clearAccountState();
+      setAuthNotice("");
       setAuthStatus("signed-out");
-      setSyncStatus("saved");
     } catch(error) {
       setSyncStatus("error");
       setSyncError(error.message);
@@ -205,14 +316,26 @@ function App() {
   };
 
   const day = logs[date] || emptyDay();
+  const profileName=[profile.firstName,profile.lastName].filter(Boolean).join(" ")||authUser?.username||"Your profile";
+  const avatarText=profileInitials(profile,authUser?.username);
+  const canCalculateTargets=Number.isInteger(Number(profile.age))&&Number(profile.age)>=18&&Number(profile.age)<=100&&
+    Number(profile.weight)>=20&&Number(profile.weight)<=500&&Number(profile.height)>=100&&Number(profile.height)<=250&&
+    ["female","male","average"].includes(profile.formulaSex)&&
+    ["sedentary","lightlyActive","moderatelyActive","veryActive","extraActive"].includes(profile.activityLevel);
+  const calculateTargets=()=>{
+    try {
+      setProfile(current=>({...current,...calculateNutritionTargets(current)}));
+      notify("Targets updated. Review and save your profile.");
+    } catch(error) {
+      notify(error.message);
+    }
+  };
   const totals = useMemo(()=>({
     kcal:sum(day.meals,"kcal"), protein:sum(day.meals,"protein"),
     carbs:sum(day.meals,"carbs"), fat:sum(day.meals,"fat"), calcium:sum(day.meals,"calcium")
   }),[day.meals]);
   const progress = (v,t) => Math.min(100, Math.round((v/Math.max(1,t))*100));
   const updateDay = (patch) => setLogs(prev=>({...prev,[date]:{...emptyDay(),...(prev[date]||{}),...patch}}));
-  const notify = (message) => { setToast(message); window.setTimeout(()=>setToast(""),2200); };
-
   const addFood = (food, qty, mealName) => {
     const q = Math.max(0.1,Number(qty)||1);
     const entry = {
@@ -304,24 +427,24 @@ function App() {
   const monthExpenseTotal=monthExpenses.reduce((total,item)=>total+item.amount,0);
 
   if(authStatus==="checking") return <main className="auth-page"><section className="auth-card"><div className="brand auth-brand"><div className="brand-mark"><Activity size={22}/></div><div><b>fuel<span>fit</span></b><small>YOUR DAILY NUTRITION</small></div></div><p className="auth-intro">Connecting to your secure account…</p></section></main>;
-  if(authStatus!=="signed-in") return <AuthScreen onAuthenticate={handleAuthenticate} onRetry={()=>setAuthCheck(value=>value+1)} unavailableMessage={authStatus==="unavailable"?authError:""}/>;
+  if(authStatus!=="signed-in") return <AuthScreen onAuthenticate={handleAuthenticate} onRetry={()=>setAuthCheck(value=>value+1)} unavailableMessage={authStatus==="unavailable"?authError:""} notice={authNotice}/>;
 
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark"><Activity size={22}/></div><div><b>fuel<span>fit</span></b><small>YOUR DAILY NUTRITION</small></div></div>
       <div className="side-label">WORKSPACE</div>
       {[
-        ["Overview",BarChart3],["Food diary",Utensils],["Expenses",Wallet],["Progress",Activity]
+        ["Overview",BarChart3],["Daily Fuel",Utensils],["Expenses",Wallet],["Progress",Activity]
       ].map(([name,Icon])=><button key={name} className={`nav-item ${tab===name?"active":""}`} onClick={()=>setTab(name)}><Icon size={18}/>{name}</button>)}
       <div className="side-label second">PERSONAL</div>
       <button className="nav-item" onClick={()=>setShowProfile(true)}><Settings size={18}/>Profile & targets</button>
-      <div className="sidebar-bottom"><div className="mini-avatar">FF</div><div><b>{profile.name}</b><small>{profile.goal}</small></div><button className="icon-btn" onClick={()=>setShowProfile(true)} aria-label="Edit profile"><Settings size={16}/></button></div>
+      <div className="sidebar-bottom"><div className="mini-avatar">{avatarText}</div><div><b>{profileName}</b><small>{profile.goal}</small></div><button className="icon-btn" onClick={()=>setShowProfile(true)} aria-label="Edit profile"><Settings size={16}/></button></div>
     </aside>
 
     <main className="main">
       <header className="topbar">
         <div><div className="eyebrow">YOUR HEALTH, ONE DAY AT A TIME</div><h1>{tab==="Overview"?"Good day. Let's fuel your goals.":tab}</h1></div>
-        <div className="top-actions">{tab!=="Expenses"&&<label className="date-pill date-picker"><CalendarDays size={16}/><input aria-label="Choose diary date" type="date" value={date} onChange={e=>setDate(e.target.value)}/><ChevronDown size={14}/></label>}<span className={`cloud-status ${syncStatus==="error"?"failed":""}`} role="status" title={syncStatus==="error"?syncError:""}>{syncStatus==="saving"?"Saving…":syncStatus==="error"?"Save failed":"Synced"}</span>{syncStatus==="error"&&<button className="text-btn" onClick={()=>setSyncRetry(value=>value+1)}>Retry</button>}<span className="account-name">{authUser?.username}</span><button className="avatar" onClick={()=>setShowProfile(true)}>FF</button><button className="signout-btn" disabled={syncStatus==="saving"} onClick={handleSignOut}>Sign out</button></div>
+        <div className="top-actions">{tab!=="Expenses"&&<div className="date-pill date-picker"><button type="button" className="date-picker-icon" onClick={openDatePicker} aria-label="Open date picker"><CalendarDays size={16}/></button><input ref={datePickerRef} aria-label="Choose diary date" type="date" value={date} onChange={e=>setDate(e.target.value)}/><button type="button" className="date-picker-trigger" onClick={openDatePicker} aria-label="Open date picker"><ChevronDown size={14}/></button></div>}<span className={`cloud-status ${syncStatus==="error"?"failed":""}`} role="status" title={syncStatus==="error"?syncError:""}>{syncStatus==="saving"?"Saving…":syncStatus==="error"?"Save failed":"Synced"}</span>{syncStatus==="error"&&<button className="text-btn" onClick={()=>setSyncRetry(value=>value+1)}>Retry</button>}<></><button className="avatar" onClick={()=>setShowProfile(true)} aria-label="Open profile">{avatarText}</button><button className="signout-btn" disabled={syncStatus==="saving"} onClick={handleSignOut}>Sign out</button></div>
       </header>
 
       {tab==="Overview" && <>
@@ -342,7 +465,7 @@ function App() {
 
         <div className="content-grid">
           <section className="panel">
-            <div className="panel-heading"><div><h3>Today's food diary</h3><p>{day.meals.length} food entries logged</p></div><button className="small-add" onClick={()=>setShowAdd(true)}><Plus size={15}/> Add food</button></div>
+            <div className="panel-heading"><div><h3>Today's Daily Fuel</h3><p>{day.meals.length} food entries logged</p></div><button className="small-add" onClick={()=>setShowAdd(true)}><Plus size={15}/> Add food</button></div>
             {["Breakfast","Lunch","Dinner","Snacks"].map(m=>{
               const rows=day.meals.filter(x=>x.meal===m);
               return <div className="meal-group" key={m}><div className="meal-title"><span>{m==="Breakfast"?"☀️":m==="Lunch"?"🥗":m==="Dinner"?"🌙":"🍎"} {m}</span><small>{Math.round(sum(rows,"kcal"))} kcal · {Math.round(sum(rows,"protein"))}g protein</small></div>
@@ -361,7 +484,56 @@ function App() {
 
       </>}
 
-      {tab==="Food diary" && <><div className="section-heading"><div><h2>Your food diary</h2><p>Everything you eat, in one simple place.</p></div><button className="primary-btn" onClick={()=>setShowAdd(true)}><Plus size={16}/> Add food</button></div><div className="panel"><div className="diary-summary"><b>{Math.round(totals.kcal)} kcal</b><span>{Math.round(totals.protein)}g protein today</span><span>{day.meals.length} entries</span></div>{day.meals.length?day.meals.map(x=><div className="food-row diary-row" key={x.id}><div className="food-dot"><Utensils size={15}/></div><div className="food-info"><b>{x.name}</b><small>{x.meal} · {x.qty} × {x.serving}</small></div><div className="food-numbers"><b>{Math.round(x.kcal)} kcal</b><small>P {x.protein}g · C {x.carbs}g · F {x.fat}g</small></div><button className="delete-btn" onClick={()=>removeFood(x.id)}><Trash2 size={15}/></button></div>):<EmptyState onAdd={()=>setShowAdd(true)}/>}</div></>}
+      {tab==="Daily Fuel" && <>
+        <div className="section-heading">
+          <div><h2>Your Daily Fuel</h2><p>A clear timeline of what you ate and how it adds up.</p></div>
+          <button className="primary-btn" onClick={()=>setShowAdd(true)}><Plus size={16}/> Add food</button>
+        </div>
+        <section className="diary-summary-panel panel">
+          <div className="diary-summary-layout">
+            <div className="diary-calorie-ring" style={{"--ring-progress":`${progress(totals.kcal,profile.calories)}%`}}>
+              <div><b>{Math.round(totals.kcal)}</b><span>of {profile.calories} kcal</span></div>
+            </div>
+            <div className="diary-summary-copy">
+              <span className="eyebrow">DAILY INTAKE</span>
+              <h3>{totals.kcal>=profile.calories?"Daily calorie target reached":"Keep building your day"}</h3>
+              <p>{day.meals.length} food {day.meals.length===1?"entry":"entries"} logged · {Math.max(0,Math.round(profile.calories-totals.kcal))} kcal to target</p>
+            </div>
+          </div>
+          <div className="diary-targets">
+            {[
+              ["Protein",totals.protein,profile.protein,"g"],
+              ["Carbs",totals.carbs,profile.carbs,"g"],
+              ["Fat",totals.fat,profile.fat,"g"],
+              ["Calcium",totals.calcium,profile.calcium,"mg"]
+            ].map(([label,value,target,unit])=><div className="diary-target" key={label}>
+              <span>{label}</span><b>{Math.round(value)}<small> / {target} {unit}</small></b>
+              <Progress value={value} target={target}/>
+            </div>)}
+          </div>
+        </section>
+        <div className="food-timeline">
+          {["Breakfast","Lunch","Dinner","Snacks"].map((mealName,index)=>{
+            const entries=day.meals.filter(entry=>entry.meal===mealName);
+            return <section className="timeline-meal" key={mealName}>
+              <div className="timeline-rail"><span>{String(index+1).padStart(2,"0")}</span></div>
+              <div className="timeline-meal-card panel">
+                <div className="timeline-meal-heading">
+                  <div><span className="eyebrow">{["MORNING","MIDDAY","EVENING","ANYTIME"][index]}</span><h3>{mealName}</h3></div>
+                  <div className="timeline-meal-totals">{Math.round(sum(entries,"kcal"))} kcal <span>·</span> {Math.round(sum(entries,"protein"))}g protein</div>
+                  <button className="small-add" onClick={()=>{setMeal(mealName);setShowAdd(true);}}><Plus size={14}/> Add</button>
+                </div>
+                {entries.length?entries.map(entry=><div className="food-row diary-food-row" key={entry.id}>
+                  <div className="food-dot"><Utensils size={15}/></div>
+                  <div className="food-info"><b>{entry.name}</b><small>{entry.qty} × {entry.serving}</small></div>
+                  <div className="food-numbers"><b>{Math.round(entry.kcal)} kcal</b><small>P {entry.protein}g · C {entry.carbs}g · F {entry.fat}g</small></div>
+                  <button className="delete-btn" onClick={()=>removeFood(entry.id)} aria-label={`Remove ${entry.name}`}><Trash2 size={15}/></button>
+                </div>):<button className="timeline-empty-add" onClick={()=>{setMeal(mealName);setShowAdd(true);}}><Plus size={15}/> Add a food to {mealName.toLowerCase()}</button>}
+              </div>
+            </section>;
+          })}
+        </div>
+      </>}
 
       {tab==="Expenses" && <>
         <div className="section-heading"><div><h2>Monthly expenses</h2><p>Add, update, and review your daily spending and notes.</p></div><label className="expense-month-picker">Month<input type="month" value={expenseMonth} onChange={e=>setExpenseMonth(e.target.value||todayKey().slice(0,7))}/></label></div>
@@ -407,9 +579,38 @@ function App() {
       <footer>FuelFit · Your diary, expenses, and profile sync to your private account. <button onClick={()=>setShowProfile(true)}>Edit profile & targets</button></footer>
     </main>
 
-    {showAdd && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowAdd(false)}}><div className="modal"><div className="modal-head"><div><span className="eyebrow">FOOD DIARY</span><h2>Add what you ate</h2></div><button className="icon-btn" onClick={()=>setShowAdd(false)}><X/></button></div><label className="field-label">Meal</label><div className="meal-tabs">{["Breakfast","Lunch","Dinner","Snacks"].map(m=><button key={m} className={meal===m?"selected":""} onClick={()=>setMeal(m)}>{m}</button>)}</div><div className="search-box"><Search size={17}/><input placeholder="Search dosa, idli, poha, chicken..." value={query} onChange={e=>setQuery(e.target.value)}/></div><div className="filter-tabs">{["All","Indian","Protein","Calcium","Carbs"].map(c=><button key={c} className={category===c?"chosen":""} onClick={()=>setCategory(c)}>{c}</button>)}</div><div className="food-picker">{filteredFoods.map(f=><button key={f.id} className={`food-option ${selectedFood.id===f.id?"picked":""}`} onClick={()=>setSelectedFood(f)}><div><b>{f.name}</b><small>{f.serving} · {f.kcal} kcal · {f.protein}g protein</small></div>{selectedFood.id===f.id?<Check size={17}/>:<Plus size={17}/>}</button>)}</div><div className="quantity-row"><div><label className="field-label">Servings / quantity</label><input type="number" min="0.1" step="0.5" value={quantity} onChange={e=>setQuantity(e.target.value)}/></div><button className="primary-btn" onClick={()=>addFood(selectedFood,quantity,meal)}><Plus size={16}/> Add to diary</button></div><details className="custom-entry"><summary>Add a custom food manually</summary><div className="custom-grid"><input placeholder="Food name" value={customName} onChange={e=>setCustomName(e.target.value)}/><input type="number" placeholder="Calories" value={customKcal} onChange={e=>setCustomKcal(e.target.value)}/><input type="number" placeholder="Protein (g)" value={customProtein} onChange={e=>setCustomProtein(e.target.value)}/><input type="number" placeholder="Carbs (g, optional)" value={customCarbs} onChange={e=>setCustomCarbs(e.target.value)}/><input type="number" placeholder="Fat (g, optional)" value={customFat} onChange={e=>setCustomFat(e.target.value)}/><input type="number" placeholder="Calcium (mg, optional)" value={customCalcium} onChange={e=>setCustomCalcium(e.target.value)}/><button className="secondary-btn" onClick={addCustom}>Add custom food</button></div><small>Nutrition values are approximate per listed serving. Add any details you know; omitted optional macros default to zero.</small></details></div></div>}
+    {showAdd && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowAdd(false)}}><div className="modal"><div className="modal-head"><div><span className="eyebrow">Daily Fuel</span><h2>Add what you ate</h2></div><button className="icon-btn" onClick={()=>setShowAdd(false)}><X/></button></div><label className="field-label">Meal</label><div className="meal-tabs">{["Breakfast","Lunch","Dinner","Snacks"].map(m=><button key={m} className={meal===m?"selected":""} onClick={()=>setMeal(m)}>{m}</button>)}</div><div className="search-box"><Search size={17}/><input placeholder="Search dosa, idli, poha, chicken..." value={query} onChange={e=>setQuery(e.target.value)}/></div><div className="filter-tabs">{["All","Indian","Protein","Calcium","Carbs"].map(c=><button key={c} className={category===c?"chosen":""} onClick={()=>setCategory(c)}>{c}</button>)}</div><div className="food-picker">{filteredFoods.map(f=><button key={f.id} className={`food-option ${selectedFood.id===f.id?"picked":""}`} onClick={()=>setSelectedFood(f)}><div><b>{f.name}</b><small>{f.serving} · {f.kcal} kcal · {f.protein}g protein</small></div>{selectedFood.id===f.id?<Check size={17}/>:<Plus size={17}/>}</button>)}</div><div className="quantity-row"><div><label className="field-label">Servings / quantity</label><input type="number" min="0.1" step="0.5" value={quantity} onChange={e=>setQuantity(e.target.value)}/></div><button className="primary-btn" onClick={()=>addFood(selectedFood,quantity,meal)}><Plus size={16}/> Add to diary</button></div><details className="custom-entry"><summary>Add a custom food manually</summary><div className="custom-grid"><input placeholder="Food name" value={customName} onChange={e=>setCustomName(e.target.value)}/><input type="number" placeholder="Calories" value={customKcal} onChange={e=>setCustomKcal(e.target.value)}/><input type="number" placeholder="Protein (g)" value={customProtein} onChange={e=>setCustomProtein(e.target.value)}/><input type="number" placeholder="Carbs (g, optional)" value={customCarbs} onChange={e=>setCustomCarbs(e.target.value)}/><input type="number" placeholder="Fat (g, optional)" value={customFat} onChange={e=>setCustomFat(e.target.value)}/><input type="number" placeholder="Calcium (mg, optional)" value={customCalcium} onChange={e=>setCustomCalcium(e.target.value)}/><button className="secondary-btn" onClick={addCustom}>Add custom food</button></div><small>Nutrition values are approximate per listed serving. Add any details you know; omitted optional macros default to zero.</small></details></div></div>}
 
-    {showProfile && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowProfile(false)}}><div className="modal profile-modal"><div className="modal-head"><div><span className="eyebrow">PERSONALISE YOUR TRACKER</span><h2>Profile & daily targets</h2></div><button className="icon-btn" onClick={()=>setShowProfile(false)}><X/></button></div><div className="form-grid"><Field label="Name" value={profile.name} onChange={v=>setProfile({...profile,name:v})}/><Field label="Weight (kg)" value={profile.weight} onChange={v=>setProfile({...profile,weight:Number(v)})}/><Field label="Height (cm)" value={profile.height} onChange={v=>setProfile({...profile,height:Number(v)})}/><div className="field"><label>Goal</label><select value={profile.goal} onChange={e=>setProfile({...profile,goal:e.target.value})}><option>Muscle gain + strength</option><option>Fat loss + muscle gain</option><option>General fitness</option><option>Weight maintenance</option></select></div><Field label="Calories (kcal)" value={profile.calories} onChange={v=>setProfile({...profile,calories:Number(v)})}/><Field label="Protein (g)" value={profile.protein} onChange={v=>setProfile({...profile,protein:Number(v)})}/><Field label="Carbs (g)" value={profile.carbs} onChange={v=>setProfile({...profile,carbs:Number(v)})}/><Field label="Fat (g)" value={profile.fat} onChange={v=>setProfile({...profile,fat:Number(v)})}/><Field label="Calcium (mg)" value={profile.calcium} onChange={v=>setProfile({...profile,calcium:Number(v)})}/></div><div className="profile-note"><CircleHelp size={16}/> Profile details and daily targets are estimates. Nutrition information varies by food and preparation.</div><button className="primary-btn full-btn" onClick={()=>setShowProfile(false)}>Save profile</button></div></div>}
+    {showProfile && <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setShowProfile(false)}}>
+      <div className="modal profile-modal">
+        <div className="modal-head"><div><span className="eyebrow">PERSONALISE YOUR TRACKER</span><h2>Profile & daily targets</h2></div><button className="icon-btn" onClick={()=>setShowProfile(false)} aria-label="Close profile"><X/></button></div>
+        <section className="profile-section">
+          <h3>About you</h3>
+          <div className="form-grid">
+            <Field label="First name" type="text" value={profile.firstName} onChange={value=>setProfile({...profile,firstName:value})}/>
+            <Field label="Last name" type="text" value={profile.lastName} onChange={value=>setProfile({...profile,lastName:value})}/>
+            <Field label="Age (years)" min="18" max="100" step="1" value={profile.age} onChange={value=>setProfile({...profile,age:value===""?"":Number(value)})}/>
+            <div className="field"><label htmlFor="profile-formula-sex">Formula input</label><select id="profile-formula-sex" value={profile.formulaSex} onChange={event=>setProfile({...profile,formulaSex:event.target.value})}><option value="average">Use average estimate</option><option value="female">Female equation</option><option value="male">Male equation</option></select></div>
+            <Field label="Weight (kg)" min="20" max="500" step="0.1" value={profile.weight} onChange={value=>setProfile({...profile,weight:Number(value)})}/>
+            <Field label="Height (cm)" min="100" max="250" step="0.1" value={profile.height} onChange={value=>setProfile({...profile,height:Number(value)})}/>
+            <div className="field"><label htmlFor="profile-activity-level">Activity level</label><select id="profile-activity-level" value={profile.activityLevel} onChange={event=>setProfile({...profile,activityLevel:event.target.value})}><option value="">Choose an activity level</option><option value="sedentary">Sedentary — little or no exercise</option><option value="lightlyActive">Lightly active — light exercise 1–3 days/week</option><option value="moderatelyActive">Moderately active — exercise 3–5 days/week</option><option value="veryActive">Very active — hard exercise 6–7 days/week</option><option value="extraActive">Extra active — very hard training or physical work</option></select></div>
+            <div className="field"><label htmlFor="profile-goal">Goal</label><select id="profile-goal" value={profile.goal} onChange={event=>setProfile({...profile,goal:event.target.value})}><option>Muscle gain + strength</option><option>Fat loss + muscle gain</option><option>General fitness</option><option>Weight maintenance</option></select></div>
+          </div>
+        </section>
+        <section className="profile-section">
+          <div className="calculator-heading"><div><h3>Estimate daily targets</h3><p>Use your details to calculate a starting point.</p></div><button className="secondary-btn" type="button" disabled={!canCalculateTargets} onClick={calculateTargets}>Calculate targets</button></div>
+          <div className="form-grid">
+            <Field label="Calories (kcal)" value={profile.calories} onChange={value=>setProfile({...profile,calories:Number(value)})}/>
+            <Field label="Protein (g)" value={profile.protein} onChange={value=>setProfile({...profile,protein:Number(value)})}/>
+            <Field label="Carbs (g)" value={profile.carbs} onChange={value=>setProfile({...profile,carbs:Number(value)})}/>
+            <Field label="Fat (g)" value={profile.fat} onChange={value=>setProfile({...profile,fat:Number(value)})}/>
+            <Field label="Calcium (mg)" value={profile.calcium} onChange={value=>setProfile({...profile,calcium:Number(value)})}/>
+          </div>
+        </section>
+        <div className="profile-note"><CircleHelp size={16}/><span>Adult estimates use the Mifflin–St Jeor resting-energy equation, activity and goal adjustments. Protein and calcium are general starting points; review or edit any value. Not medical advice, and not for pregnancy, breastfeeding, or people under 18.</span></div>
+        <button className="primary-btn full-btn" onClick={()=>setShowProfile(false)}>Save profile</button>
+      </div>
+    </div>}
     {toast&&<div className="toast"><Check size={16}/>{toast}</div>}
   </div>;
 }
@@ -419,7 +620,9 @@ function MacroCard({title,value,target,unit,icon:Icon,color}) {
   const pct=Math.round(value/Math.max(1,target)*100);
   return <div className={`macro-card ${color}`}><div className="macro-top"><span>{title}</span><div className="macro-icon"><Icon size={17}/></div></div><div className="macro-value">{Math.round(value*10)/10}<small> {unit}</small></div><Progress value={value} target={target}/><div className="macro-foot"><span>{pct}% of goal</span><span>Goal {target}{unit==="kcal"?"":" "+unit}</span></div></div>;
 }
-function Field({label,value,onChange}) { return <div className="field"><label>{label}</label><input type={label==="Name"?"text":"number"} value={value} onChange={e=>onChange(e.target.value)}/></div>; }
-function EmptyState({onAdd}) { return <div className="empty-state"><div className="empty-icon"><Utensils/></div><h3>Your diary is ready</h3><p>Add your first meal to start seeing your nutrition totals.</p><button className="primary-btn" onClick={onAdd}><Plus size={16}/> Add food</button></div>; }
+function Field({label,value,onChange,type="number",min,max,step}) {
+  const inputId=`field-${label.toLowerCase().replace(/[^a-z0-9]+/g,"-")}`;
+  return <div className="field"><label htmlFor={inputId}>{label}</label><input id={inputId} type={type} min={min} max={max} step={step} value={value} onChange={event=>onChange(event.target.value)}/></div>;
+}
 
 export default App;

@@ -28,14 +28,20 @@ export default async (request) => {
 
     if (request.method === "GET" && url.searchParams.get("action") === "me") {
       const session = readSession(request);
-      if (!session || !ObjectId.isValid(session.userId)) return jsonResponse({ error: "Please sign in." }, 401);
+      if (!session || !ObjectId.isValid(session.userId)) {
+        return jsonResponse({ error: "Please sign in." }, 401, { "Set-Cookie": clearSessionCookie() });
+      }
       const users = await getUsersCollection();
       const user = await users.findOne(
         { _id: new ObjectId(session.userId) },
         { projection: { username: 1 } }
       );
       if (!user) return jsonResponse({ error: "Please sign in again." }, 401, { "Set-Cookie": clearSessionCookie() });
-      return jsonResponse({ user: { username: user.username } });
+      return jsonResponse(
+        { user: { username: user.username } },
+        200,
+        { "Set-Cookie": createSessionCookie(user._id) }
+      );
     }
 
     if (request.method !== "POST") return jsonResponse({ error: "Method not allowed." }, 405);
