@@ -88,6 +88,12 @@ npm run build
 - Nutrition information is approximate and should not be used as medical advice.
 - There is no barcode scanner, email-based account recovery, or medical advice.
 
+## Food catalog
+
+Add Fuel bundles 2,000 searchable entries from the [USDA FoodData Central FNDDS 2021–2023 dataset](https://fdc.nal.usda.gov/download-datasets.html), with Indian dishes and common staples prioritized. USDA entries show values per 100 g; a small set of India-specific foods not represented in that source is included as clearly labeled FuelFit estimates. Recipes, brands, and serving sizes vary, so use custom entries when you need label-specific values.
+
+The catalog is local, so searching works without an API key or external search requests. To regenerate it from USDA's October 2024 download, run `python3 scripts/build-food-catalog.py`.
+
 ## Nutrition calculator references
 
 The calculator follows the kinds of inputs used by established tools: the [NIDDK Body Weight Planner](https://www.niddk.nih.gov/bwp) and the [USDA DRI Calculator](https://www.nal.usda.gov/human-nutrition-and-food-safety/dri-calculator) request age, sex, height, weight, and activity to estimate energy and nutrient needs. FuelFit uses the [Mifflin–St Jeor equation](https://pubmed.ncbi.nlm.nih.gov/2305711/) for resting energy and activity multipliers (1.2–1.9), then applies a 15% deficit for fat loss or 10% surplus for muscle gain. Protein is estimated at 0.8 g/kg for general/maintenance goals or 1.6 g/kg for exercise goals, centered within the [ISSN position stand's 1.4–2.0 g/kg range for exercising adults](https://pmc.ncbi.nlm.nih.gov/articles/PMC5477153/). Fat is set to 25% of calories and carbohydrates use the remaining calories. Calcium defaults use general age/formula-input reference values and can be edited. These estimates are for adults and are not intended for pregnancy, breastfeeding, or clinical nutrition needs.
